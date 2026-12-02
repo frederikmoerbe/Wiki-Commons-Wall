@@ -1,0 +1,775 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Just Uploaded — freshness index</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+/* Rough version: raw, square, monospace, hard cuts.
+   Every photo keeps its original aspect ratio (justified rows around the newest photo). */
+:root{--bg:#000;--ink:#fff;--dim:#888}
+*{box-sizing:border-box;margin:0;border-radius:0}
+html,body{height:100%;background:var(--bg);color:var(--ink);font:12px/1.3 "JetBrains Mono","IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;overflow:hidden}
+
+body{display:flex;flex-direction:column}
+#wall{position:relative;flex:1;min-height:0;overflow:hidden}
+.tile{position:absolute;overflow:hidden;background:#111;
+  transition:left .35s steps(6),top .35s steps(6),width .35s steps(6),height .35s steps(6)}
+.tile img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none}
+.tile img.on{display:block}
+.tile .cap{position:absolute;z-index:3;left:0;top:0;max-width:100%;padding:3px 5px;background:rgba(0,0,0,.5);color:#fff;
+  font-size:11px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cap .t{display:block;font-weight:700}
+.cap .ago{color:var(--dim)}
+.cap a{color:#fff;text-decoration:underline;text-underline-offset:2px}
+.cap .alt{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;overflow:hidden;max-width:60ch}
+.cap .by{color:var(--dim)}.cap .by a{color:var(--dim)}
+.tile.small .cap{display:none}.tile.small:hover .cap{display:block;z-index:4}
+.tile:hover{z-index:5;overflow:visible}
+.tile.newest::before{content:"";position:absolute;inset:0;z-index:2;pointer-events:none;box-shadow:inset 0 0 0 4px #00ff3c}
+.tile.newest .cap{background:rgba(0,255,60,.5);color:#000}
+.tile.newest .cap a,.tile.newest .cap .ago,.tile.newest .cap .by{color:#000}
+.tile.bot::before{content:"";position:absolute;inset:0;z-index:2;pointer-events:none;border:2px dashed #ff2bd6}
+.tile.bot .cap{background:rgba(255,43,214,.5)}
+.bottag{color:#fff}
+
+#clock{flex:none;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 18px;background:#000;color:#fff;
+  padding:7px 10px;border-bottom:1px solid #fff;font-variant-numeric:tabular-nums}
+#clock .big{font-size:22px;font-weight:700;letter-spacing:-.02em;line-height:1.1;margin-right:auto}
+#clock .ms{color:#00ff3c}
+#clock .small{font-size:11px;color:var(--dim);line-height:1.4}
+
+#bar{position:fixed;right:0;bottom:0;display:flex;gap:0;z-index:5;background:#000;border-top:1px solid #fff;border-left:1px solid #fff}
+#bar>*{padding:5px 8px;border-right:1px solid #333}
+#bar b{font-weight:700}
+#bar button{background:#000;border:0;color:#fff;cursor:pointer;font:inherit;text-transform:uppercase}
+#bar button:hover{background:#fff;color:#000}
+body.idle #bar{display:none}
+
+#setup{position:fixed;inset:0;display:none;place-items:center;background:#000;z-index:10}
+#setup.open{display:grid}
+.panel{width:min(460px,92vw);border:1px solid #fff;padding:20px;background:#000}
+.panel h1{font-size:16px;text-transform:uppercase;margin-bottom:8px}
+.panel p{color:var(--dim);margin-bottom:14px}
+.panel a{color:#fff}
+label{display:block;color:var(--dim);margin:12px 0 4px;text-transform:uppercase;font-size:11px}
+input{width:100%;font:16px ui-monospace,Menlo,monospace;padding:8px;border:1px solid #fff;background:#000;color:#fff}
+input:focus{outline:2px solid #ff0;outline-offset:0}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.go{margin-top:16px;width:100%;padding:10px;border:1px solid #fff;background:#fff;color:#000;font:700 14px ui-monospace,Menlo,monospace;text-transform:uppercase;cursor:pointer}
+.go:hover{background:#ff0}
+.err{color:#ff3b3b;margin-top:10px;min-height:1em}
+select{width:100%;font:16px ui-monospace,Menlo,monospace;padding:8px;border:1px solid #fff;background:#000;color:#fff;border-radius:0}
+.unsplash-only.hide{display:none}
+@media (prefers-reduced-motion:reduce){.tile{transition:none}}
+</style>
+</head>
+<body>
+<div id="clock" aria-live="off"><div class="big" id="clkTime">–</div><div class="small" id="clkZone"></div><div class="small" id="clkMeta"></div></div>
+<div id="wall"></div>
+
+<div id="bar">
+  <span id="srcname">–</span>
+  <span><b id="count">0</b> seen</span>
+  <span><b id="queued">0</b> waiting</span>
+  <span>next <b id="next">–</b></span>
+  <span id="quota" hidden></span>
+  <span style="color:#ff2bd6">bots on wall <b id="botshare">–</b></span>
+  <button id="fewer" title="Fewer photos (-)">−</button><span><b id="ntiles">–</b> on screen</span><button id="more" title="More photos (+)">+</button>
+  <button id="shuffle" title="New arrangement (r)">Rearrange</button>
+  <button id="pause" title="Pause (space)">Pause</button>
+  <button id="openSetup" title="Settings (s)">Settings</button>
+</div>
+
+<div id="setup">
+  <form class="panel" id="form">
+    <h1>Just uploaded</h1>
+    <p>Unsplash needs a free key from
+      <a href="https://unsplash.com/oauth/applications" target="_blank" rel="noopener">unsplash.com/oauth/applications</a>.</p>
+    <label for="source">Source</label>
+    <select id="source">
+      <option value="commons">Wikimedia Commons (live, no key)</option>
+      <option value="unsplash">Unsplash (curated, needs key)</option>
+    </select>
+    <div class="unsplash-only" id="keyrow">
+      <label for="key">Unsplash access key</label>
+      <input id="key" autocomplete="off" spellcheck="false" placeholder="ACCESS KEY">
+    </div>
+    <div class="row">
+      <div><label for="tiles">Photos on screen (fixed)</label><input id="tiles" type="number" min="10" max="200"></div>
+      <div><label for="poll">Check for new every (s)</label><input id="poll" type="number" min="1" max="3600" step="0.5"></div>
+    </div>
+    <div class="row">
+      <div><label for="swap">Swap a photo every (s)</label><input id="swap" type="number" min="0.5" max="60" step="0.5"></div>
+      <div><label for="gap">Gap between photos (px)</label><input id="gap" type="number" min="0" max="40"></div>
+    </div>
+    <button class="go" type="submit">Start</button>
+    <div class="err" id="err"></div>
+  </form>
+</div>
+
+<script>
+{
+// ---- settings ----------------------------------------------------------
+const APP = "just_uploaded_wall"; // utm_source for Unsplash attribution links
+const defaults = {source:"commons", key:"", count:60, poll:1, swap:2, gap:1};
+const SRC_DEFAULTS = {commons:{poll:1, swap:2}, unsplash:{poll:90, swap:3}}; // Unsplash demo key: 50 req/h
+const load = () => { try { return {...defaults, ...JSON.parse(localStorage.getItem("wall3")||"{}")}; } catch { return {...defaults}; } };
+const save = s => { try { localStorage.setItem("wall3", JSON.stringify(s)); } catch {} };
+let cfg = load();
+const qs = new URLSearchParams(location.search);
+if (qs.get("key")) cfg.key = qs.get("key");
+if (qs.get("source")) cfg.source = qs.get("source");
+
+// ---- state -------------------------------------------------------------
+const $ = id => document.getElementById(id);
+const wall = $("wall");
+let seen = new Map();   // id -> photo
+let queue = [];         // new photos not shown yet (newest last)
+const MAX_QUEUE = 40;   // if uploads arrive faster than we swap, drop the oldest waiting ones
+let paused = false, pollTimer, swapTimer, nextAt = 0;
+
+const rnd = n => Math.floor(Math.random() * n);
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = rnd(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const utm = u => u + (u.includes("?") ? "&" : "?") + `utm_source=${APP}&utm_medium=referral`;
+const ratio = p => p.width / p.height;
+const plain = h => { if (!h) return ""; const d = new DOMParser().parseFromString(h, "text/html"); return (d.body.textContent || "").replace(/\s+/g, " ").trim().slice(0, 300); };
+const screenAR = () => wall.clientWidth / Math.max(1, wall.clientHeight);
+
+// ---- sources -----------------------------------------------------------
+// Every source returns normalized photos:
+// {id, width, height, src, color, alt, time (ISO), author, authorUrl, pageUrl, site, siteUrl}
+const SOURCES = {
+  commons: {
+    name: "Wikimedia Commons",
+    // Step 1: list the newest files (cheap). Step 2: details + descriptions only for new images.
+    // (Asking for thumbnails in step 1 fails when a PDF is in the batch.)
+    async fetch(first) {
+      const base = "https://commons.wikimedia.org/w/api.php?";
+      const hdr = {headers: {"Api-User-Agent": "JustUploadedWall/1.0 (student art project)"}}; // Wikimedia asks clients to identify
+      const l = await (await fetch(base + new URLSearchParams({
+        action: "query", format: "json", origin: "*", list: "allimages",
+        aisort: "timestamp", aidir: "descending", ailimit: first ? "250" : "50", aiprop: "timestamp|size|mime|user"
+      }), hdr)).json();
+      if (l.error) throw new Error("Wikimedia: " + l.error.info);
+      const fresh = (l.query?.allimages || []).filter(i =>
+        /^image\/(jpeg|png|webp)$/.test(i.mime) &&               // skip PDFs, SVGs, TIFFs, video
+        Math.min(i.width, i.height) >= 300 &&                     // skip icons and tiny files
+        i.width / i.height <= 3 && i.width / i.height >= 0.4 &&   // skip panoramas and thin strips
+        !seen.has("c" + i.title));
+      // which uploaders are bots? ask Wikimedia once per new username (bot user group or "...Bot" name)
+      const unknown = [...new Set(fresh.map(i => i.user))].filter(u => !botUsers.has(u));
+      for (let k = 0; k < unknown.length; k += 50) {
+        const u = await (await fetch(base + new URLSearchParams({
+          action: "query", format: "json", origin: "*", list: "users", ususers: unknown.slice(k, k + 50).join("|"), usprop: "groups"
+        }), hdr)).json();
+        for (const x of u.query?.users || []) botUsers.set(x.name, (x.groups || []).includes("bot") || /bot$/i.test(x.name));
+      }
+      const isBot = i => botUsers.get(i.user) || /bot$/i.test(i.user);
+      const wanted = fresh;   // freshness index: everybody competes, bots included (they are only tagged)
+      const out = [];
+      // details + descriptions, max 50 titles per request
+      for (let k = 0; k < wanted.length; k += 50) {
+        const d = await (await fetch(base + new URLSearchParams({
+          action: "query", format: "json", origin: "*", titles: wanted.slice(k, k + 50).map(i => i.title).join("|"),
+          prop: "imageinfo", iiprop: "url|size|timestamp|user|extmetadata", iiurlwidth: "1000",
+          iiextmetadatafilter: "ImageDescription|ObjectName", iiextmetadatalanguage: "en"
+        }), hdr)).json();
+        if (d.error) throw new Error("Wikimedia: " + d.error.info);
+        for (const pg of Object.values(d.query?.pages || {})) {
+          const ii = pg.imageinfo?.[0];
+          if (!ii || !ii.width || !ii.height) continue;
+          const em = ii.extmetadata || {};
+          const name = pg.title.replace(/^File:/, "").replace(/\.[a-z]+$/i, "").replace(/_/g, " ");
+          out.push({
+            id: "c" + pg.title, width: ii.width, height: ii.height,
+            src: ii.thumburl || ii.url, color: "#111",
+            alt: plain(em.ImageDescription?.value) || plain(em.ObjectName?.value) || name,
+            time: ii.timestamp, author: ii.user,
+            authorUrl: "https://commons.wikimedia.org/wiki/User:" + encodeURIComponent(ii.user),
+            pageUrl: ii.descriptionurl, site: "", siteUrl: "",
+            bot: botUsers.get(ii.user) || /bot$/i.test(ii.user)
+          });
+        }
+      }
+      return out;
+    }
+  },
+  unsplash: {
+    name: "Unsplash",
+    async fetch(page = 1) {
+      const r = await fetch(`https://api.unsplash.com/photos?per_page=30&page=${page}`, {
+        headers: {"Authorization": "Client-ID " + cfg.key, "Accept-Version": "v1"}
+      });
+      const left = r.headers.get("X-Ratelimit-Remaining");
+      $("quota").hidden = left === null;
+      $("quota").innerHTML = left !== null ? `quota <b>${+left}</b>/h` : "";
+      if (r.status === 401) throw new Error("Unsplash rejected the key (401). Check the Access Key.");
+      if (r.status === 403) throw new Error("Unsplash rate limit reached (403). Check less often.");
+      if (!r.ok) throw new Error("Unsplash answered " + r.status);
+      return (await r.json()).filter(p => p.width && p.height).map(p => ({
+        id: "u" + p.id, width: p.width, height: p.height,
+        src: p.urls.regular, color: p.color || "#111",       // hotlinked, as Unsplash requires
+        alt: p.description || p.alt_description || "Untitled",
+        time: p.created_at, author: p.user.name, authorUrl: utm(p.user.links.html),
+        pageUrl: utm(p.links.html), site: "Unsplash", siteUrl: utm("https://unsplash.com/")
+      }));
+    }
+  }
+};
+const source = () => SOURCES[cfg.source] || SOURCES.commons;
+
+// ---- rows layout (pure functions, no DOM) -------------------------------
+// The newest photo ("hero") sits in a box of at most MAXF x MAXF of the wall.
+// It lives in a strip at the top or bottom; the strip's left/right parts and
+// the rest of the wall are filled with justified rows (every photo in a row
+// shares one height, so aspect ratios stay original).
+const MAXF = 0.3;
+
+function heroBox(hero, W, H) {
+  const a = hero.width / hero.height;
+  let hw = MAXF * W, hh = hw / a;
+  if (hh > MAXF * H) { hh = MAXF * H; hw = hh * a; }
+  return {hw, hh};
+}
+
+// Regions around the hero (and the bot frame). pos = {top: bool, xf: 0..1}
+// If the hero sits close to an edge, it snaps to that edge so no thin sliver is left.
+// The bot frame (latest upload by a bot account) sits at the outer end of the
+// hero's strip, smaller than the hero. Always returns 4 regions:
+// 3 gaps in the strip (left to right, some may be empty) + everything else.
+function regionsFor(hero, pos, W, H, bot) {
+  const {hw, hh} = heroBox(hero, W, H);
+  let hx = pos.xf * (W - hw);
+  const minSide = Math.max(hh * 0.9, W * 0.12);
+  if (hx < minSide) hx = 0;
+  if (W - hx - hw < minSide) hx = W - hw;
+  const hy = pos.top ? 0 : H - hh;
+  let b = null;
+  if (bot) {
+    const a = bot.width / bot.height;
+    let bh = hh * 0.8, bw = bh * a;
+    const maxA = hw * hh * 0.45;
+    if (bw * bh > maxA) { const f = Math.sqrt(maxA / (bw * bh)); bw *= f; bh *= f; }
+    if (bw > W * 0.2) { const f = W * 0.2 / bw; bw *= f; bh *= f; }
+    if (W - hx - hw >= hx) {                 // more room on the right
+      if (W - hx - hw < bw) hx = Math.max(0, W - bw - hw);
+      b = {x: W - bw, w: bw, h: bh};
+    } else {
+      if (hx < bw) hx = bw;
+      b = {x: 0, w: bw, h: bh};
+    }
+    b.y = pos.top ? 0 : H - bh;             // flush with the outer edge
+  }
+  const taken = [[hx, hx + hw]].concat(b ? [[b.x, b.x + b.w]] : []).sort((p, q) => p[0] - q[0]);
+  const gaps = []; let x = 0;
+  for (const [s0, s1] of taken) { gaps.push({x, y: hy, w: Math.max(0, s0 - x), h: hh}); x = s1; }
+  gaps.push({x, y: hy, w: Math.max(0, W - x), h: hh});
+  while (gaps.length < 3) gaps.push({x: W, y: hy, w: 0, h: hh});
+  return {
+    hero: {x: hx, y: hy, w: hw, h: hh},
+    bot: b,
+    regions: [...gaps, {x: 0, y: pos.top ? hh : 0, w: W, h: H - hh}]
+  };
+}
+
+// Row height target from the wanted number of photos, capped so other photos
+// stay clearly smaller than the hero.
+function rowTarget(hero, W, H, tiles) {
+  const {hw, hh} = heroBox(hero, W, H);
+  let t = Math.sqrt(Math.max(1, W * H - hw * hh) / (Math.max(4, tiles) * 1.25));
+  // also keep a typical photo's area well under the hero's (matters for very narrow heroes)
+  return Math.max(50, Math.min(t, hh * 0.55, Math.sqrt(hw * hh * 0.6 / 1.6)));
+}
+
+// Greedy rows for one region at target row height th, starting at stream[i].
+function rowsAt(r, stream, i, n, th) {
+  const rows = [];
+  for (let k = 0; k < n && i < stream.length; k++) {
+    const row = []; let sum = 0;
+    while (i < stream.length) {
+      const a = stream[i].width / stream[i].height;
+      if (row.length && Math.abs(r.w / (sum + a) - th) > Math.abs(r.w / sum - th)) break;
+      row.push(stream[i]); sum += a; i++;
+    }
+    rows.push(row);
+  }
+  return {rows, i};
+}
+// How much of the region the rows cover after scaling to fit.
+function coverage(r, rows) {
+  if (!rows.length) return 0;
+  const total = rows.reduce((s, row) => s + r.w / row.reduce((t, p) => t + p.width / p.height, 0), 0);
+  return total <= r.h ? total / r.h : r.h / total;
+}
+
+// Fill regions with rows from `stream` (consumed in order). For each region a few
+// row counts and heights are tried; the one covering the region best wins.
+function flow(geom, stream, t) {
+  let i = 0;
+  return geom.regions.map(r => {
+    if (r.w < 40 || r.h < 40) return [];
+    const n0 = Math.max(1, Math.round(r.h / t));
+    let best = null, bestC = -1;
+    for (const n of [n0 - 1, n0, n0 + 1]) {
+      if (n < 1) continue;
+      for (const f of [0.85, 0.92, 1, 1.08, 1.16]) {
+        const res = rowsAt(r, stream, i, n, (r.h / n) * f);
+        const c = coverage(r, res.rows) - Math.abs(n - n0) * 0.01;
+        if (c > bestC) { bestC = c; best = res; }
+      }
+    }
+    i = best.i;
+    return best.rows;
+  });
+}
+
+// Pixel rects for everything. Rows scale down together if they're too tall,
+// and any photo that would rival the hero is shrunk inside its slot.
+function rects(geom, rowsPer, hero, bot) {
+  const out = [{photo: hero, ...geom.hero}];
+  if (bot && geom.bot) out.push({photo: bot, ...geom.bot, isBot: true});
+  const heroA = geom.hero.w * geom.hero.h, lim = heroA * 0.8;
+  geom.regions.forEach((r, ri) => {
+    const rows = rowsPer[ri] || [];
+    if (!rows.length) return;
+    const hs = rows.map(row => r.w / row.reduce((s, p) => s + p.width / p.height, 0));
+    const total = hs.reduce((s, v) => s + v, 0);
+    const sc = Math.min(1, r.h / total);
+    let y = r.y + (r.h - total * sc) / 2;
+    rows.forEach((row, k) => {
+      const h = hs[k] * sc, rowW = r.w * sc;
+      let x = r.x + (r.w - rowW) / 2;
+      for (const p of row) {
+        const w = h * p.width / p.height;
+        let rx = x, ry = y, rw = w, rh = h;
+        if (rw * rh > lim) { const f = Math.sqrt(lim / (rw * rh)); rx += rw * (1 - f) / 2; ry += rh * (1 - f) / 2; rw *= f; rh *= f; }
+        out.push({photo: p, x: rx, y: ry, w: rw, h: rh});
+        x += w;
+      }
+      y += h;
+    });
+  });
+  return out;
+}
+
+
+// exactly K photos: try many row heights and a few orders, keep the layout
+// that places all of them and really covers the most (shrunk photos count less).
+function flowExact(geom, photos, hero, t0, tries) {
+  let best = null, bestC = -1;
+  for (let o = 0; o < (tries || 4); o++) {
+    const list = o === 0 ? photos : photos.slice().sort(() => Math.random() - .5);
+    for (let k = 0; k <= 40; k++) {
+      const t = 25 + k * (t0 * 3 - 25) / 40;
+      const rows = flow(geom, list, t);
+      if (rows.flat(2).length < list.length) continue;
+      const c = rects(geom, rows, hero).reduce((s, r) => s + r.w * r.h, 0);
+      if (c > bestC) { bestC = c; best = rows; }
+    }
+  }
+  return best || flow(geom, photos, 25);
+}
+
+// ---- free packing layout -------------------------------------------------
+// Newest photo ("hero") goes to a random spot, at most MAXF x MAXF of the wall.
+// The others get random target sizes (always smaller than the hero) and are
+// packed into the free space (MaxRects), each with its own small random gap.
+const GAPS = [0, 0, 2, 4, 6, 10, 14];
+
+function packLayout(hero, others, W, H, tries) {
+  let best = null;
+  for (let t = 0; t < (tries || 4); t++) {
+    const r = packOnce(hero, others, W, H);
+    const score = r.placed * 1e9 + r.cover;
+    if (!best || score > best.score) best = {...r, score};
+  }
+  return best.rects;
+}
+
+function packOnce(hero, others, W, H) {
+  const ha = hero.width / hero.height;
+  let hw = MAXF * W, hh = hw / ha;
+  if (hh > MAXF * H) { hh = MAXF * H; hw = hh * ha; }
+  const heroRect = {photo: hero, x: Math.random() * (W - hw), y: Math.random() * (H - hh), w: hw, h: hh};
+  const heroA = hw * hh;
+  const weights = others.map(() => 0.25 + Math.random() ** 1.6 * 0.75);   // many small, some bigger
+  const gaps = others.map(() => GAPS[Math.floor(Math.random() * GAPS.length)]);
+  let k = 0.95 * (W * H - heroA) / weights.reduce((s, v) => s + v, 0);
+  let best = null;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const free = new Free(W, H);
+    const hg = GAPS[Math.floor(Math.random() * GAPS.length)];
+    free.take({x: heroRect.x - hg / 2, y: heroRect.y - hg / 2, w: hw + hg, h: hh + hg});
+    const items = others.map((p, i) => {
+      const a = p.width / p.height;
+      let A = Math.min(k * weights[i], heroA * 0.8);
+      let w = Math.sqrt(A * a), h = Math.sqrt(A / a);
+      const f = Math.min(1, W * 0.9 / w, H * 0.9 / h); w *= f; h *= f;
+      return {photo: p, w, h, g: gaps[i]};
+    }).sort((a, b) => b.w * b.h - a.w * a.h);
+    const rects = [heroRect];
+    let placed = 0, cover = heroA;
+    for (const it of items) {
+      // try full size, then a bit smaller
+      let done = false;
+      for (const s of [1, 0.9, 0.8, 0.7]) {
+        const w = it.w * s, h = it.h * s;
+        const pos = free.find(w + it.g, h + it.g);
+        if (pos) {
+          free.take({x: pos.x, y: pos.y, w: w + it.g, h: h + it.g});
+          rects.push({photo: it.photo, x: pos.x + it.g / 2, y: pos.y + it.g / 2, w, h});
+          placed++; cover += w * h; done = true; break;
+        }
+      }
+    }
+    const res = {rects, placed, cover: cover / (W * H)};
+    if (!best || res.placed > best.placed || (res.placed === best.placed && res.cover > best.cover)) best = res;
+    if (placed === others.length) break;
+    k *= 0.9;      // not everything fit: make everybody a bit smaller and try again
+  }
+  return best;
+}
+
+// MaxRects free-space bookkeeping
+class Free {
+  constructor(W, H) { this.r = [{x: 0, y: 0, w: W, h: H}]; }
+  find(w, h) {
+    let best = null, bestS = Infinity;
+    for (const f of this.r) {
+      if (f.w + 0.01 < w || f.h + 0.01 < h) continue;
+      // any corner of the free rect; a little randomness keeps it from looking like a grid
+      const cands = [[f.x, f.y], [f.x + f.w - w, f.y], [f.x, f.y + f.h - h], [f.x + f.w - w, f.y + f.h - h]];
+      const s0 = Math.min(f.w - w, f.h - h);
+      for (const [x, y] of cands) {
+        const s = s0 + Math.random() * 30;
+        if (s < bestS) { bestS = s; best = {x, y}; }
+      }
+    }
+    return best;
+  }
+  take(u) {
+    const out = [];
+    for (const f of this.r) {
+      if (u.x >= f.x + f.w || u.x + u.w <= f.x || u.y >= f.y + f.h || u.y + u.h <= f.y) { out.push(f); continue; }
+      if (u.x > f.x) out.push({x: f.x, y: f.y, w: u.x - f.x, h: f.h});
+      if (u.x + u.w < f.x + f.w) out.push({x: u.x + u.w, y: f.y, w: f.x + f.w - u.x - u.w, h: f.h});
+      if (u.y > f.y) out.push({x: f.x, y: f.y, w: f.w, h: u.y - f.y});
+      if (u.y + u.h < f.y + f.h) out.push({x: f.x, y: u.y + u.h, w: f.w, h: f.y + f.h - u.y - u.h});
+    }
+    // drop free rects that are tiny or inside another one
+    const big = out.filter(f => f.w > 8 && f.h > 8);
+    this.r = big.filter((a, i) => !big.some((b, j) => j !== i && b.x <= a.x && b.y <= a.y && b.x + b.w >= a.x + a.w && b.y + b.h >= a.y + a.h && (j < i || b.w * b.h > a.w * a.h)));
+  }
+}
+
+// ---- wall state ------------------------------------------------------------
+// The wall is a set of slots (spots). Every new upload re-arranges the whole wall
+// (the jumping is part of the fun), and every ~15 swaps it shuffles anyway.
+// A photo is drawn inside its slot at its own aspect ratio; gaps are fine, the
+// layout makes one quick attempt and doesn't fuss over filling every corner.
+// The newest photo is at most 30vw x 30vh; every other photo stays smaller.
+let slots = [];               // {x, y, w, h, kind: "hero" | "bot" | "row", photo}
+let hero = null;              // newest photo (in the hero slot)
+const els = new Map();        // photo id -> tile element
+let shownCount = 0, swaps = 0;
+let botPhoto = null;          // latest upload by a bot account (own slot, not on the main wall)
+const botUsers = new Map();   // username -> is bot (from Wikimedia's user groups, cached)
+
+const rowSlots = () => slots.filter(s => s.kind === "row");
+function onWall() { return slots.filter(s => s.kind !== "bot" && s.photo).map(s => s.photo); }
+
+function makeTile() {
+  const el = document.createElement("div");
+  el.className = "tile";
+  el.innerHTML = '<img alt=""><img alt=""><div class="cap"></div>';
+  wall.appendChild(el);
+  return el;
+}
+
+// photo p drawn inside box b at its own shape, centred, area at most maxA
+function fitIn(p, b, maxA) {
+  const a = p.width / p.height;
+  let w = b.w, h = w / a;
+  if (h > b.h) { h = b.h; w = h * a; }
+  if (maxA && w * h > maxA) { const f = Math.sqrt(maxA / (w * h)); w *= f; h *= f; }
+  return {x: b.x + (b.w - w) / 2, y: b.y + (b.h - h) / 2, w, h};
+}
+
+// Draw every slot's photo; create tiles for new photos, drop the rest.
+function render() {
+  const g = cfg.gap, keep = new Set();
+  const hs = slots.find(s => s.kind === "hero");
+  if (!hs || !hs.photo) return;
+  const hr = fitIn(hs.photo, hs);
+  const lim = hr.w * hr.h * 0.8;               // nobody else gets bigger than this
+  let n = 0;
+  for (const s of slots) {
+    const p = s.kind === "bot" ? botPhoto : s.photo;
+    if (!p) continue;
+    const r = s.kind === "hero" ? hr : fitIn(p, s, s.kind === "bot" ? lim * 0.55 : lim);
+    let el = els.get(p.id);
+    if (!el) { el = makeTile(); els.set(p.id, el); loadInto(el, p); }
+    keep.add(p.id);
+    const st = el.style;
+    st.left = (r.x + g / 2) + "px"; st.top = (r.y + g / 2) + "px";
+    st.width = Math.max(0, r.w - g) + "px"; st.height = Math.max(0, r.h - g) + "px";
+    el.classList.toggle("small", r.w < 170 || r.h < 90);   // tiny tiles: label only on hover
+    el.classList.toggle("newest", s.kind === "hero");
+    el.classList.toggle("bot", !!p.bot);
+    if (s.kind !== "bot") n++;
+  }
+  for (const [id, el] of els) if (!keep.has(id)) { el.remove(); els.delete(id); }
+  shownCount = n;
+  $("ntiles").textContent = n;
+  const nb = onWall().filter(p => p.bot).length;
+  $("botshare").textContent = `${nb} / ${n} (${n ? Math.round(nb / n * 100) : 0}%)`;
+}
+
+// Lay out the slots for EXACTLY cfg.count photos (newest = hero, rest in rows).
+// Photos already on the wall stay; too many -> the oldest go; too few (start-up,
+// after "+") -> the newest others are added.
+function rebuild() {
+  const waiting = new Set(queue.map(p => p.id));
+  const all = [...seen.values()].filter(p => !waiting.has(p.id)).sort((a, b) => a.time < b.time ? 1 : -1);
+  if (!all.length) return;
+  let set = onWall();
+  const inSet = new Set(set.map(p => p.id));
+  for (const p of all) { if (set.length >= cfg.count) break; if (!inSet.has(p.id)) { set.push(p); inSet.add(p.id); } }
+  set.sort((a, b) => a.time < b.time ? 1 : -1);
+  set = set.slice(0, cfg.count);
+  hero = set[0];
+  const others = set.slice(1);
+  const W = wall.clientWidth, H = wall.clientHeight;
+  // free packing: newest photo at a random spot, everyone else packed around it
+  const vHero = hero, vBot = null;
+  const best = packLayout(hero, others, W, H, 3);
+  swaps = 0;
+  slots = best.map(r => ({x: r.x, y: r.y, w: r.w, h: r.h,
+    kind: r.photo === vHero ? "hero" : r.isBot ? "bot" : "row",
+    photo: r.photo === vHero ? hero : r.isBot ? null : r.photo}));
+  render();
+}
+
+// ---- swapping ----------------------------------------------------------
+function nextPhoto() {
+  if (queue.length) return [queue.shift(), true];
+  const shown = new Set(onWall().map(p => p.id));
+  const pool = [...seen.values()].filter(p => !shown.has(p.id));
+  return pool.length ? [pool[rnd(pool.length)], false] : [null, false];
+}
+
+function swapOne() {
+  if (paused || !hero) return;
+  const [p, fresh] = nextPhoto();
+  $("queued").textContent = queue.length;
+  if (!p) return;
+  const rs = rowSlots();
+  if (fresh && p.time >= hero.time) {
+    // new upload: preload, then it goes into the hero slot; the previous newest
+    // takes the slot of the OLDEST photo, and the oldest photo is deleted
+    const img = new Image();
+    img.referrerPolicy = "no-referrer";
+    img.onload = () => {
+      const hs = slots.find(s => s.kind === "hero");
+      const old = hs.photo;
+      const oldestSlot = rs.reduce((x, y) => (y.photo.time < x.photo.time ? y : x), rs[0]);
+      if (oldestSlot && oldestSlot.photo.time <= old.time) {
+        const gone = els.get(oldestSlot.photo.id); if (gone) { gone.remove(); els.delete(oldestSlot.photo.id); }
+        oldestSlot.photo = old;                // old hero keeps its tile, moves into that slot
+      } else {
+        const gone = els.get(old.id); if (gone) { gone.remove(); els.delete(old.id); }
+      }
+      hs.photo = hero = p;
+      rebuild();                               // new upload -> everything jumps to a new arrangement
+    };
+    img.src = p.src;
+    return;
+  }
+  // nothing new: put an older photo into a random slot (similar shape fills it best)
+  if (!rs.length) return;
+  const slot = rs[rnd(rs.length)];
+  const r = slot.w / slot.h;
+  const shown = new Set(onWall().map(x => x.id));
+  const pool = [...seen.values()].filter(x => !shown.has(x.id) && x.time < hero.time);
+  if (!pool.length) return;
+  const sample = shuffle(pool).slice(0, 12).concat(fresh ? [p] : []);
+  const pick = sample.reduce((x, y) => Math.abs(Math.log(ratio(y) / r)) < Math.abs(Math.log(ratio(x) / r)) ? y : x);
+  const el = els.get(slot.photo.id);
+  if (el) { els.delete(slot.photo.id); els.set(pick.id, el); loadInto(el, pick); }
+  slot.photo = pick;
+  if (++swaps >= 15) rebuild(); else render();
+}
+
+// ---- tiles: label + loading ---------------------------------------------
+const pad = n => String(n).padStart(2, "0");
+function stamp(iso) {
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+function ago(iso) {
+  const s = Math.max(0, (Date.now() - new Date(iso)) / 1000);
+  if (s < 60) return Math.round(s) + "s ago";
+  if (s < 3600) return Math.round(s / 60) + "m ago";
+  if (s < 86400) return Math.floor(s / 3600) + "h " + Math.round(s % 3600 / 60) + "m ago";
+  return Math.floor(s / 86400) + "d ago";
+}
+const link = (href, text) => { const a = document.createElement("a"); a.href = href; a.target = "_blank"; a.rel = "noopener"; a.textContent = text; return a; };
+
+// Label: upload time / alt text (links to the photo's page) / uploader
+function setCaption(cap, p) {
+  cap.textContent = "";
+  const t = document.createElement("span"); t.className = "t";
+  t.textContent = stamp(p.time) + " ";
+  const g = document.createElement("span"); g.className = "ago"; g.dataset.iso = p.time; g.textContent = ago(p.time);
+  t.append(g);
+  const alt = link(p.pageUrl, p.alt); alt.className = "alt";
+  const by = document.createElement("span"); by.className = "by";
+  by.append(link(p.authorUrl, p.author));
+  if (p.site) by.append(" / ", link(p.siteUrl, p.site));   // Unsplash requires its name
+  if (p.bot) { const tag = document.createElement("b"); tag.className = "bottag"; tag.textContent = "BOT "; t.prepend(tag); }
+  cap.append(t, alt, by);
+}
+setInterval(() => { for (const g of document.querySelectorAll(".ago")) g.textContent = ago(g.dataset.iso); }, 5000);
+
+// Load photo p into tile el and cut to it once loaded.
+function loadInto(el, p) {
+  const [a, b] = el.querySelectorAll("img");
+  const next = a.classList.contains("on") ? b : a, cur = next === a ? b : a;
+  next.onerror = () => { if (!el.querySelector("img.on")) el.style.backgroundColor = "#222"; };
+  next.onload = () => {
+    el.style.backgroundColor = p.color || "#111";
+    next.alt = p.alt || "";
+    next.classList.add("on"); cur.classList.remove("on");
+    setCaption(el.querySelector(".cap"), p);
+  };
+  next.referrerPolicy = "no-referrer";
+  next.src = p.src;
+}
+
+// ---- fetching ----------------------------------------------------------
+async function poll() {
+  clearTimeout(pollTimer);
+  const src = source(), started = Date.now();
+  try {
+    const firstLoad = seen.size === 0;
+    let list;
+    if (cfg.source === "unsplash") {
+      list = await src.fetch(1);
+      if (firstLoad) list = list.concat(await src.fetch(2), await src.fetch(3));   // enough to fill the wall
+    } else list = await src.fetch(firstLoad);
+    list.sort((a, b) => a.time < b.time ? -1 : 1);   // oldest -> newest
+    // bots are not filtered: they rank like everybody else
+    for (const p of list) {
+      if (seen.has(p.id)) continue;
+      seen.set(p.id, p);
+      if (!firstLoad) queue.push(p);
+    }
+    if (queue.length > MAX_QUEUE) queue = queue.slice(-MAX_QUEUE);
+    // keep memory bounded: forget the oldest photos beyond 400
+    if (seen.size > 400) { const keep = [...seen.values()].sort((a, b) => a.time < b.time ? 1 : -1).slice(0, 300); seen = new Map(keep.map(p => [p.id, p])); }
+    if (firstLoad && seen.size) rebuild();
+    $("count").textContent = seen.size;
+    $("queued").textContent = queue.length;
+    $("err").textContent = "";
+  } catch (e) {
+    $("err").textContent = e.message || "Could not reach " + src.name;
+    if (seen.size === 0) $("setup").classList.add("open");
+  }
+  // next check `poll` seconds after this one STARTED (a slow answer doesn't add up)
+  const wait = Math.max(250, cfg.poll * 1000 - (Date.now() - started));
+  nextAt = Date.now() + wait;
+  pollTimer = setTimeout(poll, wait);
+}
+
+setInterval(() => { $("next").textContent = nextAt ? (Math.max(0, nextAt - Date.now()) / 1000).toFixed(1) + "s" : "–"; }, 100);
+
+function start(reset) {
+  clearInterval(swapTimer); clearTimeout(pollTimer);
+  $("srcname").textContent = source().name;
+  $("quota").hidden = cfg.source !== "unsplash";
+  if (reset) { seen = new Map(); queue = []; hero = null; slots = []; botPhoto = null; for (const el of els.values()) el.remove(); els.clear(); }
+  else if (seen.size) rebuild();
+  swapTimer = setInterval(swapOne, cfg.swap * 1000);
+  poll();
+}
+
+// ---- clock (one, top-right): local time with ms, zone, offset, unix ms, week
+const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+function isoWeek(d) { const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())); const day = t.getUTCDay() || 7; t.setUTCDate(t.getUTCDate() + 4 - day); const y0 = new Date(Date.UTC(t.getUTCFullYear(), 0, 1)); return Math.ceil(((t - y0) / 864e5 + 1) / 7); }
+function dayOfYear(d) { return Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(d.getFullYear(), 0, 1)) / 864e5) + 1; }
+const clkT = $("clkTime"), clkZ = $("clkZone"), clkM = $("clkMeta");
+let lastSec = -1;
+function tick() {
+  const d = new Date();
+  const ms = String(d.getMilliseconds()).padStart(3, "0");
+  clkT.innerHTML = `${stamp(d.toISOString())}<span class="ms">.${ms}</span>`;
+  if (d.getSeconds() !== lastSec) {
+    lastSec = d.getSeconds();
+    const off = -d.getTimezoneOffset(), sign = off >= 0 ? "+" : "-", oa = Math.abs(off);
+    const abbr = new Intl.DateTimeFormat("en", {timeZoneName: "short"}).formatToParts(d).find(x => x.type === "timeZoneName")?.value || "";
+    const wd = d.toLocaleDateString("en", {weekday: "long"});
+    clkZ.textContent = `${wd} · ${abbr} · UTC${sign}${pad(Math.floor(oa / 60))}:${pad(oa % 60)} · ${zone}`;
+    clkM.textContent = `UTC ${d.toISOString().slice(11, 19)} · unix ${Math.floor(d / 1000)} · week ${isoWeek(d)} · day ${dayOfYear(d)}`;
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+// ---- UI ----------------------------------------------------------------
+const syncKeyRow = () => $("keyrow").classList.toggle("hide", $("source").value !== "unsplash");
+$("source").addEventListener("change", () => {
+  const d = SRC_DEFAULTS[$("source").value]; $("poll").value = d.poll; $("swap").value = d.swap; syncKeyRow();
+});
+function openSetup() {
+  $("source").value = cfg.source; $("key").value = cfg.key; $("tiles").value = cfg.count;
+  $("poll").value = cfg.poll; $("swap").value = cfg.swap; $("gap").value = cfg.gap;
+  syncKeyRow();
+  $("setup").classList.add("open"); $("source").focus();
+}
+$("form").addEventListener("submit", e => {
+  e.preventDefault();
+  const src = $("source").value, k = $("key").value.trim();
+  if (src === "unsplash" && !k) { $("err").textContent = "Unsplash needs an Access Key."; return; }
+  const changed = src !== cfg.source;
+  cfg = {source: src, key: k,
+    count: Math.min(200, Math.max(10, +$("tiles").value || 60)),
+    poll: Math.max(src === "unsplash" ? 20 : 1, +$("poll").value || SRC_DEFAULTS[src].poll),
+    swap: Math.max(0.5, +$("swap").value || SRC_DEFAULTS[src].swap),
+    gap: Math.min(40, Math.max(0, +$("gap").value || 0))};
+  save(cfg);
+  $("setup").classList.remove("open");
+  start(changed);
+});
+$("openSetup").onclick = openSetup;
+// change how many photos are on screen, keep the ones already showing
+function setTiles(n) {
+  cfg.count = Math.min(200, Math.max(10, n)); save(cfg);
+  rebuild();
+}
+// − / + change the fixed number of photos by about 10%
+$("fewer").onclick = () => setTiles(Math.round(cfg.count * 0.9));
+$("more").onclick = () => setTiles(Math.round(cfg.count * 1.1));
+$("shuffle").onclick = () => rebuild();
+$("pause").onclick = () => { paused = !paused; $("pause").textContent = paused ? "Play" : "Pause"; };
+document.addEventListener("keydown", e => {
+  if (/INPUT|SELECT/.test(e.target.tagName)) return;
+  if (e.code === "Space") { e.preventDefault(); $("pause").click(); }
+  if (e.key === "s") openSetup();
+  if (e.key === "r") $("shuffle").click();
+  if (e.key === "+" || e.key === "=") $("more").click();
+  if (e.key === "-") $("fewer").click();
+  if (e.key === "f") document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.();
+  if (e.key === "Escape") $("setup").classList.remove("open");
+});
+let rT; addEventListener("resize", () => { clearTimeout(rT); rT = setTimeout(rebuild, 400); });
+let idleT; const wake = () => { document.body.classList.remove("idle"); clearTimeout(idleT); idleT = setTimeout(() => document.body.classList.add("idle"), 3000); };
+addEventListener("mousemove", wake); wake();
+
+if (cfg.source === "unsplash" && !cfg.key) openSetup(); else start(true);
+}
+</script>
+</body>
+</html>
