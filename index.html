@@ -61,6 +61,21 @@ input:focus{outline:2px solid #ff0;outline-offset:0}
 .go{margin-top:16px;width:100%;padding:10px;border:1px solid #fff;background:#fff;color:#000;font:700 14px ui-monospace,Menlo,monospace;text-transform:uppercase;cursor:pointer}
 .go:hover{background:#ff0}
 .err{color:#ff3b3b;margin-top:10px;min-height:1em}
+/* plant panel */
+#plant{position:fixed;inset:0;display:none;place-items:center;background:rgba(0,0,0,.92);z-index:11;overflow:auto}
+#plant.open{display:grid}
+#plant .panel{width:min(560px,94vw)}
+.quick{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.quick button,.plist button{background:#000;color:#fff;border:1px solid #fff;font:12px ui-monospace,Menlo,monospace;padding:4px 8px;cursor:pointer}
+.quick button:hover,.plist button:hover{background:#fff;color:#000}
+.exifnote{color:#ff0;font-size:12px;margin-top:4px;min-height:1em}
+.chk{display:flex;align-items:center;gap:8px;margin-top:12px;color:#fff;text-transform:none;font-size:13px}
+.chk input{width:auto}
+.plist{margin-top:16px;border-top:1px solid #333;padding-top:10px;max-height:30vh;overflow:auto}
+.plist .it{display:grid;grid-template-columns:48px 1fr auto;gap:8px;align-items:center;margin-bottom:6px;font-size:12px}
+.plist img{width:48px;height:36px;object-fit:cover}
+body.reveal .tile.decoy::after{content:"DECOY";position:absolute;right:0;bottom:0;z-index:4;background:#0ff;color:#000;font-weight:700;padding:1px 6px;font-size:11px}
+body.reveal .tile.decoy{outline:3px dotted #0ff;outline-offset:-3px}
 select{width:100%;font:16px ui-monospace,Menlo,monospace;padding:8px;border:1px solid #fff;background:#000;color:#fff;border-radius:0}
 .unsplash-only.hide{display:none}
 @media (prefers-reduced-motion:reduce){.tile{transition:none}}
@@ -80,7 +95,38 @@ select{width:100%;font:16px ui-monospace,Menlo,monospace;padding:8px;border:1px 
   <button id="fewer" title="Fewer photos (-)">−</button><span><b id="ntiles">–</b> on screen</span><button id="more" title="More photos (+)">+</button>
   <button id="shuffle" title="New arrangement (r)">Rearrange</button>
   <button id="pause" title="Pause (space)">Pause</button>
+  <button id="openPlant" title="Plant your own images (p)">Plant</button>
   <button id="openSetup" title="Settings (s)">Settings</button>
+</div>
+
+<div id="plant">
+  <form class="panel" id="plantForm">
+    <h1>Plant images</h1>
+    <p>Your own images join the wall like real uploads. They stay only in this browser (nothing is uploaded anywhere).
+      The time decides the ranking: newer than everything else = biggest, green frame.</p>
+    <label for="pfiles">Images</label>
+    <input id="pfiles" type="file" accept="image/*" multiple>
+    <div class="exifnote" id="exifnote"></div>
+    <label for="ptime">Upload time (shown and ranked)</label>
+    <input id="ptime" type="datetime-local" step="1">
+    <div class="quick">
+      <button type="button" data-t="exif">EXIF date</button>
+      <button type="button" data-t="now">now</button>
+      <button type="button" data-t="m10">10 min ago</button>
+      <button type="button" data-t="y1">+1 year</button>
+      <button type="button" data-t="2099">2099</button>
+    </div>
+    <label for="pdesc">Description (alt text)</label>
+    <input id="pdesc" placeholder="empty = file name">
+    <label for="pauthor">Uploader name</label>
+    <input id="pauthor" placeholder="e.g. Mangroves">
+    <label class="chk"><input type="checkbox" id="pbot"> mark as bot upload</label>
+    <label class="chk"><input type="checkbox" id="pstagger" checked> several images: one second apart</label>
+    <button class="go" type="submit">Plant</button>
+    <div class="err" id="perr"></div>
+    <div class="plist" id="plist"></div>
+    <div class="quick"><button type="button" id="pclose">Close (Esc)</button><button type="button" id="pclear">Delete all planted</button></div>
+  </form>
 </div>
 
 <div id="setup">
@@ -519,6 +565,7 @@ function render() {
     el.classList.toggle("small", r.w < 170 || r.h < 90);   // tiny tiles: label only on hover
     el.classList.toggle("newest", s.kind === "hero");
     el.classList.toggle("bot", !!p.bot);
+    el.classList.toggle("decoy", !!p.decoy);
     if (s.kind !== "bot") n++;
   }
   for (const [id, el] of els) if (!keep.has(id)) { el.remove(); els.delete(id); }
@@ -610,7 +657,12 @@ function stamp(iso) {
   return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 function ago(iso) {
-  const s = Math.max(0, (Date.now() - new Date(iso)) / 1000);
+  const raw = (Date.now() - new Date(iso)) / 1000;
+  if (raw < -60) {                                   // planted with a future date
+    const f = -raw;
+    return "in " + (f < 3600 ? Math.round(f / 60) + "m" : f < 86400 ? Math.round(f / 3600) + "h" : f < 31536000 ? Math.round(f / 86400) + "d" : Math.round(f / 31536000) + "y");
+  }
+  const s = Math.max(0, raw);
   if (s < 60) return Math.round(s) + "s ago";
   if (s < 3600) return Math.round(s / 60) + "m ago";
   if (s < 86400) return Math.floor(s / 3600) + "h " + Math.round(s % 3600 / 60) + "m ago";
@@ -654,7 +706,7 @@ async function poll() {
   clearTimeout(pollTimer);
   const src = source(), started = Date.now();
   try {
-    const firstLoad = seen.size === 0;
+    const firstLoad = !hero && !seen.size || ![...seen.values()].some(p => !p.decoy);   // planted images alone don't count
     let list;
     if (cfg.source === "unsplash") {
       list = await src.fetch(1);
@@ -669,7 +721,7 @@ async function poll() {
     }
     if (queue.length > MAX_QUEUE) queue = queue.slice(-MAX_QUEUE);
     // keep memory bounded: forget the oldest photos beyond 400
-    if (seen.size > 400) { const keep = [...seen.values()].sort((a, b) => a.time < b.time ? 1 : -1).slice(0, 300); seen = new Map(keep.map(p => [p.id, p])); }
+    if (seen.size > 400) { const all = [...seen.values()]; const keep = all.filter(p => !p.decoy).sort((a, b) => a.time < b.time ? 1 : -1).slice(0, 300).concat(all.filter(p => p.decoy)); seen = new Map(keep.map(p => [p.id, p])); }
     if (firstLoad && seen.size) rebuild();
     $("count").textContent = seen.size;
     $("queued").textContent = queue.length;
@@ -690,7 +742,7 @@ function start(reset) {
   clearInterval(swapTimer); clearTimeout(pollTimer);
   $("srcname").textContent = source().name;
   $("quota").hidden = cfg.source !== "unsplash";
-  if (reset) { seen = new Map(); queue = []; hero = null; slots = []; botPhoto = null; for (const el of els.values()) el.remove(); els.clear(); }
+  if (reset) { seen = new Map(); queue = []; hero = null; slots = []; botPhoto = null; for (const el of els.values()) el.remove(); els.clear(); loadPlanted(); }
   else if (seen.size) rebuild();
   swapTimer = setInterval(swapOne, cfg.swap * 1000);
   poll();
@@ -758,15 +810,147 @@ document.addEventListener("keydown", e => {
   if (/INPUT|SELECT/.test(e.target.tagName)) return;
   if (e.code === "Space") { e.preventDefault(); $("pause").click(); }
   if (e.key === "s") openSetup();
+  if (e.key === "p") openPlant();
+  if (e.key === "d") document.body.classList.toggle("reveal");   // show which images are planted
   if (e.key === "r") $("shuffle").click();
   if (e.key === "+" || e.key === "=") $("more").click();
   if (e.key === "-") $("fewer").click();
   if (e.key === "f") document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.();
-  if (e.key === "Escape") $("setup").classList.remove("open");
+  if (e.key === "Escape") { $("setup").classList.remove("open"); $("plant").classList.remove("open"); }
 });
 let rT; addEventListener("resize", () => { clearTimeout(rT); rT = setTimeout(rebuild, 400); });
 let idleT; const wake = () => { document.body.classList.remove("idle"); clearTimeout(idleT); idleT = setTimeout(() => document.body.classList.add("idle"), 3000); };
 addEventListener("mousemove", wake); wake();
+
+// ---- planted images (decoys) ------------------------------------------------
+// Stored in the browser's IndexedDB: the image file plus the metadata you chose.
+// They are added to the stream like real uploads and ranked by the time you set.
+const DBN = "justuploaded-plant";
+function db() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open(DBN, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("decoys", {keyPath: "id"});
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+async function dbAll() { const d = await db(); return new Promise((res, rej) => { const q = d.transaction("decoys").objectStore("decoys").getAll(); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
+async function dbPut(o) { const d = await db(); return new Promise((res, rej) => { const t = d.transaction("decoys", "readwrite"); t.objectStore("decoys").put(o); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
+async function dbDel(id) { const d = await db(); return new Promise((res, rej) => { const t = d.transaction("decoys", "readwrite"); id ? t.objectStore("decoys").delete(id) : t.objectStore("decoys").clear(); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
+
+function decoyPhoto(rec) {
+  return {id: rec.id, width: rec.width, height: rec.height, src: URL.createObjectURL(rec.blob), color: "#111",
+    alt: rec.alt, time: rec.time, author: rec.author, authorUrl: "#", pageUrl: "#", site: "", siteUrl: "",
+    bot: rec.bot, decoy: true};
+}
+// add a planted image to the running wall
+function inject(p) {
+  seen.set(p.id, p);
+  if (hero && p.time >= hero.time) queue.push(p);   // newer than the current newest -> arrives as a fresh upload
+  else if (!hero) rebuild();
+}
+async function loadPlanted() {
+  try { for (const rec of await dbAll()) seen.set(rec.id, decoyPhoto(rec)); } catch (e) { console.warn("planted images not available", e); }
+  renderPlist();
+}
+
+const pad2 = n => String(n).padStart(2, "0");
+const toLocal = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+let exifDate = null;
+
+// read the EXIF capture date (DateTimeOriginal) straight from a JPEG file
+async function readExifDate(file) {
+  try {
+    const buf = new DataView(await file.slice(0, 256 * 1024).arrayBuffer());
+    if (buf.getUint16(0) !== 0xFFD8) return null;
+    let o = 2;
+    while (o < buf.byteLength - 4) {
+      const marker = buf.getUint16(o), len = buf.getUint16(o + 2);
+      if (marker === 0xFFE1 && buf.getUint32(o + 4) === 0x45786966) {
+        const t = o + 10, le = buf.getUint16(t) === 0x4949;
+        const u16 = x => buf.getUint16(x, le), u32 = x => buf.getUint32(x, le);
+        const str = (off, n) => { let s = ""; for (let i = 0; i < n - 1; i++) s += String.fromCharCode(buf.getUint8(t + off + i)); return s; };
+        let found = null;
+        const scan = (ifd) => {
+          const n = u16(t + ifd);
+          for (let i = 0; i < n; i++) {
+            const e = t + ifd + 2 + i * 12, tag = u16(e);
+            if (tag === 0x8769) scan(u32(e + 8));                       // Exif sub-IFD
+            if (tag === 0x9003 || (tag === 0x0132 && !found)) found = str(u32(e + 8), 20);  // DateTimeOriginal / DateTime
+          }
+        };
+        scan(u32(t + 4));
+        if (!found) return null;
+        const m = found.match(/(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})/);
+        return m ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : null;
+      }
+      o += 2 + len;
+    }
+  } catch (e) {}
+  return null;
+}
+
+function openPlant() {
+  $("ptime").value = toLocal(new Date());
+  $("perr").textContent = "";
+  $("plant").classList.add("open");
+  renderPlist();
+}
+$("openPlant").onclick = openPlant;
+$("pclose").onclick = () => $("plant").classList.remove("open");
+$("pfiles").addEventListener("change", async () => {
+  const f = $("pfiles").files[0];
+  exifDate = f ? await readExifDate(f) : null;
+  $("exifnote").textContent = !f ? "" : exifDate ? "EXIF capture date of the first image: " + toLocal(exifDate).replace("T", " ") : "No EXIF date found in this file.";
+  if (exifDate) $("ptime").value = toLocal(exifDate);
+});
+for (const b of document.querySelectorAll("#plant .quick button[data-t]")) b.onclick = () => {
+  const t = b.dataset.t, d = new Date();
+  const v = t === "exif" ? exifDate : t === "now" ? d : t === "m10" ? new Date(d - 600000) : t === "y1" ? new Date(d.setFullYear(d.getFullYear() + 1)) : new Date(2099, 0, 1, 0, 0, 0);
+  if (v) $("ptime").value = toLocal(v);
+};
+$("plantForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const files = [...$("pfiles").files];
+  if (!files.length) { $("perr").textContent = "Choose at least one image."; return; }
+  const base = new Date($("ptime").value || Date.now());
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const dims = await new Promise(res => { const im = new Image(); im.onload = () => res([im.naturalWidth, im.naturalHeight]); im.onerror = () => res(null); im.src = URL.createObjectURL(f); });
+    if (!dims) continue;
+    const time = new Date(base.getTime() + ($("pstagger").checked ? i * 1000 : 0));
+    const rec = {id: "d" + Date.now() + "-" + i + "-" + Math.random().toString(36).slice(2, 7), blob: f, width: dims[0], height: dims[1],
+      alt: $("pdesc").value.trim() || f.name.replace(/\.[a-z0-9]+$/i, "").replace(/[_-]+/g, " "),
+      author: $("pauthor").value.trim() || "anonymous", bot: $("pbot").checked,
+      time: time.toISOString().replace(/\.\d{3}Z$/, "Z")};
+    try { await dbPut(rec); } catch (err) { $("perr").textContent = "Could not save in this browser: " + err; }
+    inject(decoyPhoto(rec));
+  }
+  $("pfiles").value = ""; $("exifnote").textContent = "";
+  renderPlist();
+  $("plant").classList.remove("open");
+});
+$("pclear").onclick = async () => {
+  await dbDel(null);
+  for (const p of [...seen.values()]) if (p.decoy) seen.delete(p.id);
+  queue = queue.filter(p => !p.decoy);
+  renderPlist(); rebuild();
+};
+async function renderPlist() {
+  const box = $("plist"); if (!box) return;
+  box.textContent = "";
+  let recs = [];
+  try { recs = await dbAll(); } catch (e) {}
+  if (!recs.length) { box.textContent = "Nothing planted yet."; return; }
+  recs.sort((a, b) => a.time < b.time ? 1 : -1);
+  for (const r of recs) {
+    const it = document.createElement("div"); it.className = "it";
+    const im = document.createElement("img"); im.src = (seen.get(r.id) || {}).src || URL.createObjectURL(r.blob);
+    const tx = document.createElement("div"); tx.textContent = `${stamp(r.time)}${r.bot ? " · BOT" : ""} · ${r.author} · ${r.alt}`;
+    const del = document.createElement("button"); del.type = "button"; del.textContent = "delete";
+    del.onclick = async () => { await dbDel(r.id); seen.delete(r.id); queue = queue.filter(p => p.id !== r.id); renderPlist(); rebuild(); };
+    it.append(im, tx, del); box.append(it);
+  }
+}
 
 if (cfg.source === "unsplash" && !cfg.key) openSetup(); else start(true);
 }
